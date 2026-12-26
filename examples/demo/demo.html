@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Space cinematic demo - the far side of the Moon</title>
+<!--
+  Astrum-style demo film, 36 s, 30 fps, 16:9. Picture only (captions come from cc.srt).
+  Topic: tidal locking. The Moon spins once per orbit (about 27.3 days), so Earth always sees the same face.
+  The far side is not dark: at new moon it is in full sunlight.
+    S1 0.0-5.5   HOOK      cold open: sunrise over the lunar limb at new moon, myth redaction DARK -> FAR
+    S2 5.5-11.5  SETUP     telephoto from Earth's limb: the Moon's near side with its maria
+    S3 11.5-21.5 MECHANISM high view of the system: one orbit = one spin (time sped up ~300,000x)
+    S4 21.5-27.0 TURN      at new moon, from the sunward side: the far side in full daylight, Earth behind
+    S5 27.0-32.6 PAYOFF    pull back, title "THE FAR SIDE"
+    S6 32.6-36.0 OUT       disclosure hold, fade
+  Scale: sizes of Earth and Moon to scale (Moon radius 0.273 Earth radii); the Moon's orbit drawn at 10 Earth radii
+  instead of 60.3 (6x smaller). Earth is an illustrative ocean-and-cloud render (no real geography).
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  #stage { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script type="module">
+import * as THREE from "three";
+const Q = new URLSearchParams(location.search);
+const PORTRAIT = Q.get("aspect") === "9:16";
+const W = PORTRAIT ? 1080 : 1920, H = PORTRAIT ? 1920 : 1080;
+const DURATION = 36, FPS = 30;
+const SAFE = PORTRAIT ? { x0: 72, x1: 1008, y0: 140, y1: 1700 } : { x0: 96, x1: 1824, y0: 72, y1: 988 };
+const CCB = PORTRAIT ? 1480 : 900;                    // captions own the band below this line
+const stage = document.getElementById("stage"); stage.width = W; stage.height = H; const ctx = stage.getContext("2d");
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, k) => a + (b - a) * k;
+const smooth = k => { k = clamp(k); return k * k * (3 - 2 * k); }, eis = k => -(Math.cos(Math.PI * clamp(k)) - 1) / 2;
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const PAL = { space: "#02040A", rim: "#7FB8FF", amber: "#FFB36B", type: "#F2F5FA", dim: "#9AA6B8", tag: "#7D8796" };
+const FONT = '"Avenir Next", "Helvetica Neue", Inter, Arial, sans-serif';
+const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+const glCanvas = document.createElement("canvas"); glCanvas.width = W; glCanvas.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false); renderer.setClearColor(0x02040a, 1);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(34, W / H, 0.005, 3000);
+
+// ---------- facts and model scale ----------
+const R_MOON = 0.273;                 // 1737.4 km / 6371 km
+const D_ORBIT = 10;                    // shown; real mean distance is 60.3 Earth radii -> drawn ~6x smaller
+const SUN = V3(1, 0.06, 0.0).normalize();   // sun direction, roughly in the orbital plane
+// Moon orbital angle (radians from the sun line, counter-clockwise seen from +Y). New moon = 0.
+function moonPhi(t) {
+  if (t < 5.5) return 0;                                    // cold open at new moon
+  // S2 sits near full moon (phi = PI) so the near side is lit; S3 runs 1.5 orbits and eases into new moon at 22.5:
+  // w * 8 + w * 2.7 / 2 = 3 PI  ->  w = 3 PI / 9.35 (one orbit in about 6.2 s, so 27.3 days -> ~380,000x faster)
+  const w = 3 * Math.PI / 9.35;
+  const dec = w * 2.7 / 2;                                  // angle covered while slowing 19.8 -> 22.5
+  const p118 = Math.PI;
+  if (t < 11.8) return p118 - 0.05 * (11.8 - t);
+  if (t < 19.8) return p118 + w * (t - 11.8);
+  if (t < 22.5) { const u = t - 19.8; return p118 + w * 8 + w * u - w / (2 * 2.7) * u * u; }
+  return 0;
+}
+const moonPos = phi => V3(Math.cos(phi) * D_ORBIT, 0, -Math.sin(phi) * D_ORBIT);
+
+const NOISE = `
+float h3(vec3 p){ p = fract(p*0.3183099 + vec3(0.71,0.113,0.419)); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float vnoise(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x), mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x), mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x),f.y), f.z); }
+float fbm(vec3 p){ float a=0.5, s=0.0; for(int i=0;i<6;i++){ s+=a*vnoise(p); p=p*2.03+vec3(1.7,9.2,3.1); a*=0.5; } return s; }
+`;
+// Earth: illustrative ocean world with weather (no invented continents), soft amber terminator, ocean glint, rim haze
+const earthMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN }, uRot: { value: 0 } },
+  vertexShader: `varying vec3 vN; varying vec3 vObj; varying vec3 vW; uniform float uRot;
+    void main(){ float c=cos(uRot), s=sin(uRot); vObj = vec3(c*position.x - s*position.z, position.y, s*position.x + c*position.z);
+      vN = normalize(mat3(modelMatrix)*normal); vec4 w = modelMatrix*vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: NOISE + `varying vec3 vN; varying vec3 vObj; varying vec3 vW; uniform vec3 uSun;
+    void main(){ vec3 p = normalize(vObj); float lat = abs(p.y);
+      vec3 col = mix(vec3(0.018,0.07,0.15), vec3(0.04,0.17,0.29), fbm(p*3.0));
+      float cap = smoothstep(0.82, 0.88, lat + 0.05*fbm(p*9.0)); col = mix(col, vec3(0.88,0.92,0.96), cap);
+      vec3 q = p + 0.35*vec3(fbm(p*2.0+1.0), fbm(p*2.0+4.0), fbm(p*2.0+7.0));             // warped, swirled weather
+      float cl = smoothstep(0.52, 0.80, fbm(q*3.4) + 0.25*fbm(q*13.0)) * (0.65 + 0.35*smoothstep(0.1, 0.5, lat));
+      col = mix(col, vec3(0.93,0.95,0.97), cl*0.88);
+      vec3 n = normalize(vN); float ndl = dot(n, uSun), day = smoothstep(-0.08, 0.22, ndl);
+      vec3 V = normalize(cameraPosition - vW), Hh = normalize(uSun + V);
+      float glint = 0.45*pow(max(dot(n,Hh),0.0), 140.0) * (1.0-cl) * day;
+      vec3 term = mix(vec3(1.0,0.62,0.40), vec3(1.0), smoothstep(0.0,0.14,ndl));
+      vec3 lit = col*term*(0.05+0.95*day) + glint*vec3(1.0,0.85,0.65)*0.8; lit = lit/(1.0+0.35*lit);
+      vec3 night = col*0.03 + vec3(0.004,0.008,0.02);
+      gl_FragColor = vec4(mix(night, lit, day), 1.0); }`
+});
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 160, 120), earthMat); scene.add(earth);
+const ATMO_R = 1.10, LIMB_K = Math.sqrt(1 - 1 / (ATMO_R * ATMO_R));
+const atmoMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN }, uK: { value: LIMB_K } },
+  vertexShader: `varying vec3 vN; varying vec3 vW; void main(){ vN = normalize(mat3(modelMatrix)*normal); vec4 w = modelMatrix*vec4(position,1.0); vW=w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: `varying vec3 vN; varying vec3 vW; uniform vec3 uSun; uniform float uK;
+    void main(){ vec3 V = normalize(cameraPosition - vW); vec3 n = normalize(vN);
+      float depth = clamp(-dot(V, n) / uK, 0.0, 1.0); float glow = pow(depth, 3.5);
+      float ndl = dot(-n, uSun); float lit = smoothstep(-0.30, 0.30, ndl); float fwd = pow(max(dot(-V, uSun), 0.0), 8.0);
+      vec3 c = mix(vec3(1.0,0.45,0.18), vec3(0.38,0.64,1.0), smoothstep(-0.10,0.40,ndl)); float a = glow * (0.85*lit + 2.2*fwd);
+      gl_FragColor = vec4(c*a, a); }`,
+  side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(ATMO_R, 128, 96), atmoMat));
+const hazeMat = new THREE.ShaderMaterial({ uniforms: { uSun: { value: SUN } }, vertexShader: atmoMat.vertexShader,
+  fragmentShader: `varying vec3 vN; varying vec3 vW; uniform vec3 uSun;
+    void main(){ vec3 V = normalize(cameraPosition - vW); vec3 n = normalize(vN); float rim = pow(1.0 - max(dot(V,n),0.0), 3.0); float lit = smoothstep(-0.2,0.4,dot(n,uSun));
+      gl_FragColor = vec4(vec3(0.45,0.70,1.0)*rim*lit*0.9, rim*lit); }`, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.012, 128, 96), hazeMat));
+
+// Moon: local +X is the near side (faces Earth). Near side carries the dark maria; the far side is brighter and more cratered.
+const moonMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN }, uEarth: { value: V3(-1, 0, 0) } },
+  vertexShader: `varying vec3 vN; varying vec3 vObj; void main(){ vObj=position; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.0);} `,
+  fragmentShader: NOISE + `varying vec3 vN; varying vec3 vObj; uniform vec3 uSun; uniform vec3 uEarth;
+    float crater(vec3 p, float f){ vec3 g = p*f; vec3 i = floor(g); float best = 1.0;
+      for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++) for(int z=-1;z<=1;z++){ vec3 c = i+vec3(x,y,z); vec3 o = vec3(h3(c), h3(c+3.1), h3(c+7.7));
+        best = min(best, length(g - c - o)); } return best; }
+    void main(){ vec3 p = normalize(vObj);
+      float near = smoothstep(-0.15, 0.45, p.x);
+      float mare = smoothstep(0.50, 0.58, fbm(p*2.3 + vec3(3.0)) + 0.18*near - 0.06) * near;
+      vec3 high = mix(vec3(0.55,0.54,0.52), vec3(0.70,0.68,0.65), fbm(p*6.0));
+      vec3 col = mix(high, vec3(0.24,0.245,0.255) + 0.05*fbm(p*12.0), mare);
+      float c1 = crater(p, 9.0), c2 = crater(p, 23.0);
+      float rimc = smoothstep(0.32, 0.36, c1) - smoothstep(0.36, 0.42, c1);
+      col *= 1.0 - 0.13*(1.0 - smoothstep(0.18, 0.32, c1)) * (1.0 - 0.5*mare);
+      col += 0.10*rimc + 0.06*(smoothstep(0.30,0.34,c2) - smoothstep(0.34,0.38,c2));
+      vec3 n = normalize(vN); float d = smoothstep(-0.03, 0.22, dot(n, uSun));
+      float earthshine = 0.10 * max(dot(n, uEarth), 0.0);
+      gl_FragColor = vec4(col*(0.012 + earthshine + 0.98*d), 1.0); }`
+});
+const moon = new THREE.Mesh(new THREE.SphereGeometry(R_MOON, 128, 96), moonMat); scene.add(moon);
+// orbit ring (S3/S5), a thin line that lives in the scene
+const ringPts = []; for (let i = 0; i <= 256; i++) { const a = i / 256 * Math.PI * 2; ringPts.push(V3(Math.cos(a) * D_ORBIT, 0, Math.sin(a) * D_ORBIT)); }
+const ringMat = new THREE.LineDashedMaterial({ color: 0x7fb8ff, transparent: true, opacity: 0, dashSize: 0.35, gapSize: 0.25, depthWrite: false });
+const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ringPts), ringMat); ring.computeLineDistances(); scene.add(ring);
+// stars
+{ const rnd = mulberry32(20261214), N = 5200, pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) { const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = 1500, s = Math.sqrt(1 - u * u);
+    pos.set([r * s * Math.cos(th), r * u, r * s * Math.sin(th)], i * 3); const m = Math.pow(rnd(), 5) * 0.9 + 0.08, warm = rnd();
+    col.set([m * (0.85 + 0.15 * warm), m * 0.92, m * (1.05 - 0.2 * warm)], i * 3); }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ size: 1.9, sizeAttenuation: false, vertexColors: true, depthWrite: false }))); }
+
+// ---------- shots ----------
+const CUTS = [5.5, 11.5, 21.5];
+function sunriseBasis() { const UP0 = V3(0.25, 1, 0.3); const U = UP0.clone().addScaledVector(SUN, -UP0.dot(SUN)).normalize(); const R = new THREE.Vector3().crossVectors(SUN, U).normalize(); return { U, R }; }
+const SB = sunriseBasis();
+let OFFX = 0, OFFY = 0;
+function poseCamera(t) {
+  const phi = moonPhi(t), mp = moonPos(phi);
+  moon.position.copy(mp); moon.rotation.set(0, Math.PI + phi, 0); moon.scale.setScalar(t >= 11.5 && t < 21.5 ? 3 : 1);   // S3 only: Moon drawn 3x larger, disclosed on screen       // tidally locked: +X always toward Earth
+  moonMat.uniforms.uEarth.value.copy(mp).multiplyScalar(-1).normalize();
+  earthMat.uniforms.uRot.value = 0.4 + t * 0.03;
+  camera.up.set(0, 1, 0); OFFX = 0; OFFY = 0;
+  if (t < 5.5) {                             // S1: sunrise over the lunar limb (template recipe 1 scaled to the Moon)
+    const k = (t - 0) / 5.5, d = lerp(2.6, 2.3, eis(k)) * R_MOON, m = lerp(0.99, 1.07, smooth((t - 0.2) / 3.2)) * R_MOON;
+    camera.fov = 34; camera.position.copy(mp).addScaledVector(SUN, -d).addScaledVector(SB.U, m);
+    const dir = SUN.clone().addScaledVector(SB.U, -0.22).addScaledVector(SB.R, PORTRAIT ? 0.0 : -0.2).normalize();
+    camera.up.copy(SB.U); camera.lookAt(camera.position.clone().add(dir)); OFFY = -0.06;
+  } else if (t < 11.5) {                     // S2: telephoto from just above Earth's limb toward the Moon
+    const k = eis((t - 5.5) / 6), dm = mp.clone().normalize(), up = V3(0, 1, 0);
+    camera.fov = lerp(9.5, 8.6, k);
+    camera.position.copy(dm).multiplyScalar(-0.6).addScaledVector(up, lerp(1.27, 1.24, k)).addScaledVector(V3(-dm.z, 0, dm.x), lerp(-0.05, 0.05, k));
+    camera.lookAt(mp.clone().addScaledVector(up, -0.35)); OFFY = 0; OFFX = 0;
+  } else if (t < 21.5) {                     // S3: high view of the system, slow drift
+    const k = eis((t - 11.5) / 10);
+    camera.fov = 34; camera.position.set(lerp(-1.5, 1.5, k), 42, lerp(14, 13, k)); camera.lookAt(0, 0, 0); OFFY = 0; OFFX = PORTRAIT ? 0 : -0.11;
+  } else {                                   // S4 + S5: from the sunward side, then pull back to reveal the system
+    const k = eis((t - 21.5) / 5.5), kb = eis((t - 26.4) / 6.0), cm = moonPos(0);
+    const near = cm.clone().add(V3(lerp(1.75, 1.62, k), lerp(0.36, 0.42, k), lerp(-0.72, -0.8, k)));
+    const far = V3(19.5, 5.5, -11);
+    camera.fov = 34; camera.position.copy(near.lerp(far, kb));
+    const look = cm.clone().add(V3(-0.55, 0, 0.05)).lerp(V3(5.5, 0, -0.6), kb); camera.lookAt(look); OFFX = lerp(PORTRAIT ? 0 : 0.0, PORTRAIT ? 0 : -0.14, kb); OFFY = lerp(0.06, 0.0, kb);
+  }
+  if (OFFX || OFFY) camera.setViewOffset(W, H, OFFX * W, OFFY * H, W, H); else camera.clearViewOffset();
+  camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  ringMat.opacity = 0.55 * (seg(t, 12.0, 13.0) * (1 - seg(t, 21.2, 21.5)) + seg(t, 28.0, 29.5));
+}
+
+// ---------- 2D overlay ----------
+const grain = []; { const rnd = mulberry32(77); for (let k = 0; k < 4; k++) { const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"), im = g.createImageData(256, 256);
+  for (let i = 0; i < im.data.length; i += 4) { const v = 128 + (rnd() - 0.5) * 120; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255; } g.putImageData(im, 0, 0); grain.push(c); } }
+let textBoxes = [];
+function text(str, x, y, { size = 40, weight = 500, color = PAL.type, align = "left", track = 0, alpha = 1, role } = {}) {
+  if (alpha <= 0.01) return 0; ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.textBaseline = "alphabetic"; ctx.font = `${weight} ${size}px ${FONT}`; ctx.letterSpacing = `${track}px`;
+  ctx.shadowColor = "rgba(0,0,0,0.65)"; ctx.shadowBlur = size * 0.25; const w = ctx.measureText(str).width; const x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+  ctx.fillText(str, x0, y); ctx.restore(); if (alpha >= 0.45) textBoxes.push({ text: str, x: x0, y: y - size * 0.8, w, h: size, role }); return w;
+}
+function measure(str, size, weight, track) { ctx.save(); ctx.font = `${weight} ${size}px ${FONT}`; ctx.letterSpacing = `${track}px`; const w = ctx.measureText(str).width; ctx.restore(); return w; }
+function proj(v) { const p = v.clone().project(camera); return { x: (p.x * 0.5 + 0.5) * W, y: (-p.y * 0.5 + 0.5) * H, ok: p.z < 1 }; }
+function sunFlare(t) {
+  const far = camera.position.clone().addScaledVector(SUN, 800), p = far.clone().project(camera);
+  if (p.z > 1 || Math.abs(p.x) > 1.6 || Math.abs(p.y) > 1.6) return;
+  // occlusion by the Moon (S1) or Earth: how far the sun ray clears the body, in body radii
+  let vis = 1;
+  for (const [c, r] of [[moon.position, R_MOON], [V3(0, 0, 0), 1]]) { const rel = camera.position.clone().sub(c), along = rel.dot(SUN);
+    if (along < 0) { const miss = (Math.sqrt(Math.max(0, rel.lengthSq() - along * along)) - r) / r; vis = Math.min(vis, smooth((miss + 0.004) / 0.035)); } }
+  if (vis <= 0) return;
+  const x = (p.x * 0.5 + 0.5) * W, y = (-p.y * 0.5 + 0.5) * H, R = Math.min(W, H);
+  ctx.save(); ctx.globalCompositeOperation = "lighter";
+  let g = ctx.createRadialGradient(x, y, 0, x, y, R * 0.55); g.addColorStop(0, `rgba(255,244,225,${0.95 * vis})`); g.addColorStop(0.04, `rgba(255,214,160,${0.55 * vis})`);
+  g.addColorStop(0.25, `rgba(255,150,80,${0.10 * vis})`); g.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  g = ctx.createLinearGradient(x - R, y, x + R, y); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(0.5, `rgba(150,200,255,${0.35 * vis})`); g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g; ctx.fillRect(x - R, y - 2.5, 2 * R, 5);
+  for (const [k, r, a] of [[-0.45, 0.05, 0.10], [-0.9, 0.11, 0.06]]) { const gx = W / 2 + (x - W / 2) * k, gy = H / 2 + (y - H / 2) * k, gg = ctx.createRadialGradient(gx, gy, 0, gx, gy, R * r);
+    gg.addColorStop(0, `rgba(120,190,255,${a * vis})`); gg.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(gx, gy, R * r, 0, 7); ctx.fill(); }
+  ctx.restore();
+}
+function lowerThird(label, qual, t0, t1, t) {
+  const a = smooth((t - t0) / 0.6) * (1 - smooth((t - t1 + 0.6) / 0.6)); if (a <= 0.01) return;
+  const lx = SAFE.x0, ly = CCB - 46;
+  ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = PAL.rim; ctx.fillRect(lx, ly - 64, 4, 78); ctx.restore();
+  text(label, lx + 22, ly - 24, { size: 40, weight: 500, alpha: a }); text(qual, lx + 22, ly + 12, { size: 26, weight: 400, color: PAL.dim, alpha: a });
+}
+function overlays(t) {
+  textBoxes = [];
+  const fade = (a, b, f = 0.6) => smooth((t - a) / f) * (1 - smooth((t - b + f) / f));
+  const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.hypot(W, H) * 0.6);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.55)"); ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  const S = SAFE;
+  // S1 myth redaction: THE DARK SIDE -> DARK struck, FAR stamped above
+  { const a = fade(0.4, 5.2, 0.4), size = PORTRAIT ? 70 : 76, tr = 12, x = S.x0, y = PORTRAIT ? 520 : 430;
+    const w1 = measure("THE ", size, 300, tr), w2 = measure("DARK", size, 300, tr);
+    text("THE", x, y, { size, weight: 300, track: tr, alpha: a });
+    text("DARK", x + w1, y, { size, weight: 300, track: tr, alpha: a * (1 - 0.55 * seg(t, 2.2, 2.6)), color: PAL.type });
+    text("SIDE", x + w1 + w2 + measure(" ", size, 300, tr), y, { size, weight: 300, track: tr, alpha: a });
+    const sk = smooth(seg(t, 2.0, 2.4));   // the strike sits on DARK only
+    if (sk > 0 && a > 0) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = PAL.amber; ctx.fillRect(x + w1 - 6, y - size * 0.36, (w2 - tr + 12) * sk, 6); ctx.restore(); }
+    const fa = a * smooth(seg(t, 2.6, 2.9)), sc = lerp(1.25, 1, smooth(seg(t, 2.6, 2.9)));
+    if (fa > 0) text("FAR", x + w1, y - size * 1.05, { size: Math.round(size * sc), weight: 500, track: tr, color: PAL.rim, alpha: fa });
+    text("OF THE MOON", x + 4, y + 56, { size: 28, weight: 500, track: 8, color: PAL.dim, alpha: a });
+  }
+  // S2 lower third
+  lowerThird("The near side, always facing Earth", "Moon shown 6x closer than its real orbit", 6.6, 11.2, t);
+  // S3: labels on the system
+  if (t > 11.5 && t < 21.5) {
+    const a = fade(12.2, 21.3), e = proj(V3(0, 0, 0)), m = proj(moon.position), toE = V3(0, 0, 0).sub(moon.position).normalize();
+    const nearDir = V3(1, 0, 0).applyQuaternion(moon.quaternion), nearPt = proj(moon.position.clone().addScaledVector(nearDir, R_MOON * 3 * 1.04)), tip = proj(moon.position.clone().addScaledVector(nearDir, R_MOON * 3 + 2.2));
+    // near-side pointer: from the Moon's Earth-facing surface toward Earth
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = PAL.amber; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(nearPt.x, nearPt.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
+    ctx.fillStyle = PAL.amber; ctx.beginPath(); ctx.arc(nearPt.x, nearPt.y, 5, 0, 7); ctx.fill(); ctx.restore();
+    text("near side", tip.x, tip.y - 14, { size: 24, weight: 600, color: PAL.amber, align: "center", alpha: a * fade(12.6, 15.2) });
+    text("EARTH", e.x, e.y + 92, { size: 22, weight: 600, track: 6, color: PAL.dim, align: "center", alpha: fade(12.4, 15.0) });
+    const big = fade(14.6, 21.3);
+    text("1 SPIN = 1 ORBIT", PORTRAIT ? W / 2 : S.x0, PORTRAIT ? 300 : 170, { size: 60, weight: 300, track: 10, align: PORTRAIT ? "center" : "left", alpha: big });
+    text("about 27.3 days each", (PORTRAIT ? W / 2 : S.x0) + (PORTRAIT ? 0 : 4), PORTRAIT ? 360 : 222, { size: 32, weight: 400, color: PAL.rim, track: 3, align: PORTRAIT ? "center" : "left", alpha: fade(15.0, 21.3) });
+    text("ORBIT DRAWN 6x SMALLER  ·  MOON DRAWN 3x LARGER  ·  TIME SPED UP ~380,000x", S.x0, CCB - 20, { size: 20, weight: 600, color: PAL.tag, track: 3, alpha: 0.9 * fade(12.0, 21.3), role: "watermark" });
+  }
+  // S4 far side in daylight
+  { const a = fade(22.4, 27.6); const m = proj(moon.position);
+    text("FAR SIDE", PORTRAIT ? W / 2 : S.x0, PORTRAIT ? 300 : 200, { size: 64, weight: 300, track: 12, align: PORTRAIT ? "center" : "left", alpha: a });
+    text("in full daylight", (PORTRAIT ? W / 2 : S.x0) + (PORTRAIT ? 0 : 4), PORTRAIT ? 360 : 254, { size: 34, weight: 400, color: PAL.amber, track: 3, align: PORTRAIT ? "center" : "left", alpha: fade(23.4, 27.6) });
+    const ea = fade(24.6, 27.6), ep = proj(V3(0, 0, 0));
+    }
+  // S5 title (right third) + qualifier, S6 disclosure
+  const tx = PORTRAIT ? W / 2 : S.x1, al = PORTRAIT ? "center" : "right", ty = PORTRAIT ? CCB - 260 : H * 0.56;
+  text("THE FAR SIDE", tx, ty, { size: PORTRAIT ? 78 : 88, weight: 300, track: PORTRAIT ? 10 : 16, align: al, alpha: fade(28.6, 35.6, 0.9) });
+  text("two weeks of day, two weeks of night", tx, ty + 62, { size: 32, weight: 400, color: PAL.dim, track: 3, align: al, alpha: fade(29.6, 35.6, 0.9) });
+  text("ILLUSTRATIVE RENDER  ·  ORBIT DRAWN 6x SMALLER  ·  TIME COMPRESSED", PORTRAIT ? W / 2 : S.x0, CCB - 20, { size: 20, weight: 600, color: PAL.tag, track: 3, align: PORTRAIT ? "center" : "left", alpha: 0.9 * fade(22.0, 35.6), role: "watermark" });
+  // dips: fade in, 0.25 s to black either side of each cut, fade out
+  let dip = Math.max(1 - smooth(t / 0.8), smooth((t - 35.2) / 0.8)); for (const c of CUTS) dip = Math.max(dip, 1 - smooth(Math.abs(t - c) / 0.25));
+  if (dip > 0) { ctx.fillStyle = `rgba(0,0,0,${dip})`; ctx.fillRect(0, 0, W, H); }
+  const f = Math.floor(t * FPS); ctx.save(); ctx.globalAlpha = 0.03; ctx.globalCompositeOperation = "overlay"; ctx.fillStyle = ctx.createPattern(grain[f % 4], "repeat"); ctx.fillRect(0, 0, W, H); ctx.restore();
+}
+function renderAt(t) {
+  t = clamp(t, 0, DURATION - 1e-4); poseCamera(t); renderer.render(scene, camera);
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1; ctx.drawImage(glCanvas, 0, 0); sunFlare(t); overlays(t);
+}
+// events: gain is linear amplitude 0..1 (make_demo converts it); use gain_db for decibels
+window.__scene = { duration: DURATION, fps: FPS, width: W, height: H, renderAt,
+  ready: (async () => { if (document.fonts) { try { await Promise.race([document.fonts.load("300 80px Inter"), new Promise(r => setTimeout(r, 1500))]); } catch (e) {} } renderAt(0); })(),
+  events: [{ t: 0.2, sfx: "swell", gain: 0.5 }, { t: 1.6, sfx: "chime", gain: 0.45 }, { t: 2.0, sfx: "paper", gain: 0.4 }, { t: 2.65, sfx: "thud", gain: 0.6 },
+    { t: 5.5, sfx: "whoosh", gain: 0.35 }, { t: 6.6, sfx: "tick", gain: 0.3 }, { t: 11.5, sfx: "whoosh", gain: 0.35 }, { t: 14.6, sfx: "chime", gain: 0.35 },
+    { t: 19.8, sfx: "tick", gain: 0.35 }, { t: 21.5, sfx: "whoosh", gain: 0.35 }, { t: 22.4, sfx: "swell", gain: 0.5 }, { t: 26.6, sfx: "riser", gain: 0.35 },
+    { t: 28.6, sfx: "sub_drop", gain: 0.55 }, { t: 33.0, sfx: "chime", gain: 0.3 }],
+  texts: (t) => { renderAt(t); return textBoxes.slice(); } };
+if (!Q.has("capture")) { const t0 = performance.now(); const loop = () => { renderAt(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
+</script>
+</body>
+</html>

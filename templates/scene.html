@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Space Cinematic Documentary - sample scene</title>
+<!--
+  Sample: "The Pale Horizon" (16 s). Original procedural planet, moon, atmosphere and starfield.
+  Shot 1 (0-6 s)   sunrise over the limb, slow push.
+  Shot 2 (6-11 s)  day side, slow orbit, moon crosses foreground.
+  Shot 3 (11-16 s) pull back, title + honesty tag.
+  Everything is a pure function of t. Edit SHOTS, PLANET and TEXT below.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  #stage { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script type="module">
+import * as THREE from "three";
+
+// ---------- setup ----------
+const Q = new URLSearchParams(location.search);
+const PORTRAIT = Q.get("aspect") === "9:16";
+const W = PORTRAIT ? 1080 : 1920, H = PORTRAIT ? 1920 : 1080;
+const DURATION = 16, FPS = 30;
+const SAFE = PORTRAIT ? { x0: 72, x1: 1008, y0: 140, y1: 1700 } : { x0: 96, x1: 1824, y0: 72, y1: 988 };
+// Captions own the band below CCB; the honesty tag and lower thirds sit above it. ?cc=0 frees the band.
+const CCB = Q.get("cc") === "0" ? SAFE.y1 : (PORTRAIT ? 1480 : 900);
+const stage = document.getElementById("stage");
+stage.width = W; stage.height = H;
+const ctx = stage.getContext("2d");
+
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = k => { k = clamp(k); return k * k * (3 - 2 * k); };
+const easeInOutSine = k => -(Math.cos(Math.PI * clamp(k)) - 1) / 2;
+
+// Palette (style bible): deep space, rim blue, terminator amber, type white
+const PAL = { space: "#02040A", rim: "#7FB8FF", amber: "#FFB36B", type: "#F2F5FA", dim: "#9AA6B8" };
+
+// ---------- WebGL layer (offscreen, composited onto #stage) ----------
+const glCanvas = document.createElement("canvas");
+glCanvas.width = W; glCanvas.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.setClearColor(0x02040a, 1);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(PORTRAIT ? 58 : 34, W / H, 0.01, 2000);
+
+const SUN = new THREE.Vector3(-0.18, 0.12, -1).normalize(); // direction toward the sun
+
+const NOISE = `
+float h3(vec3 p){ p = fract(p*0.3183099 + vec3(0.71,0.113,0.419)); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float vnoise(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x), mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x), mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x),f.y), f.z); }
+float fbm(vec3 p){ float a=0.5, s=0.0; for(int i=0;i<6;i++){ s+=a*vnoise(p); p=p*2.03+vec3(1.7,9.2,3.1); a*=0.5; } return s; }
+`;
+
+// Planet surface: oceans, land, ice caps, soft terminator, ocean glint.
+const planetMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN }, uRot: { value: 0 } },
+  vertexShader: `varying vec3 vN; varying vec3 vObj; varying vec3 vW; uniform float uRot;
+    void main(){ float c=cos(uRot), s=sin(uRot); vObj = vec3(c*position.x - s*position.z, position.y, s*position.x + c*position.z);
+      vN = normalize(mat3(modelMatrix)*normal); vec4 w = modelMatrix*vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: NOISE + `varying vec3 vN; varying vec3 vObj; varying vec3 vW; uniform vec3 uSun;
+    void main(){
+      vec3 p = normalize(vObj);
+      float e = fbm(p*2.1) + 0.35*fbm(p*7.0) - 0.08;
+      float lat = abs(p.y);
+      vec3 deep = vec3(0.020,0.075,0.150), shallow = vec3(0.045,0.190,0.300);
+      vec3 low = vec3(0.290,0.330,0.190), high = vec3(0.520,0.440,0.320), ice = vec3(0.880,0.920,0.960);
+      float land = smoothstep(0.585, 0.600, e);
+      vec3 sea = mix(deep, shallow, smoothstep(0.42,0.59,e));
+      vec3 ground = mix(low, high, smoothstep(0.62,0.80,e));
+      vec3 col = mix(sea, ground, land);
+      float cap = smoothstep(0.78, 0.84, lat + 0.06*fbm(p*9.0));
+      col = mix(col, ice, cap);
+      float cl = smoothstep(0.66, 0.86, fbm(p*3.3 + vec3(0.0,0.0,1.3)) + 0.22*fbm(p*14.0));
+      col = mix(col, vec3(0.92,0.94,0.96), cl*0.8);
+      vec3 n = normalize(vN);
+      float ndl = dot(n, uSun);
+      float day = smoothstep(-0.08, 0.22, ndl);
+      vec3 V = normalize(cameraPosition - vW);
+      vec3 Hh = normalize(uSun + V);
+      float glint = 0.45*pow(max(dot(n,Hh),0.0), 140.0) * (1.0-land) * (1.0-cl) * day;
+      vec3 termTint = mix(vec3(1.0,0.55,0.30), vec3(1.0), smoothstep(0.0,0.35,ndl));
+      vec3 lit = col * termTint * (0.05 + 0.95*day) + glint*vec3(1.0,0.85,0.65)*0.8;
+      lit = lit / (1.0 + 0.35*lit);
+      vec3 night = col*0.025 + vec3(0.004,0.008,0.02);
+      gl_FragColor = vec4(mix(night, lit, day), 1.0);
+    }`
+});
+const planet = new THREE.Mesh(new THREE.SphereGeometry(1, 160, 120), planetMat);
+scene.add(planet);
+
+// Atmosphere: back-face shell 1.10 R. Glow is brightest at the planet limb and falls to zero at the shell edge.
+const ATMO_R = 1.10, LIMB_K = Math.sqrt(1 - 1 / (ATMO_R * ATMO_R));
+const atmoMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN }, uK: { value: LIMB_K } },
+  vertexShader: `varying vec3 vN; varying vec3 vW; void main(){ vN = normalize(mat3(modelMatrix)*normal); vec4 w = modelMatrix*vec4(position,1.0); vW=w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: `varying vec3 vN; varying vec3 vW; uniform vec3 uSun; uniform float uK;
+    void main(){ vec3 V = normalize(cameraPosition - vW); vec3 n = normalize(vN);
+      float depth = clamp(-dot(V, n) / uK, 0.0, 1.0);          // 1 at limb, 0 at outer shell edge
+      float glow = pow(depth, 3.5);
+      float ndl = dot(-n, uSun);                                  // back face: flip normal
+      float lit = smoothstep(-0.30, 0.30, ndl);
+      float fwd = pow(max(dot(-V, uSun), 0.0), 8.0);              // forward scattering when backlit
+      vec3 c = mix(vec3(1.0,0.45,0.18), vec3(0.38,0.64,1.0), smoothstep(-0.10,0.40,ndl));
+      float a = glow * (0.85*lit + 2.2*fwd);
+      gl_FragColor = vec4(c*a, a); }`,
+  side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+});
+const atmo = new THREE.Mesh(new THREE.SphereGeometry(ATMO_R, 128, 96), atmoMat);
+scene.add(atmo);
+// Thin inner haze on the front face, so the limb is soft from both sides.
+const hazeMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN } },
+  vertexShader: atmoMat.vertexShader,
+  fragmentShader: `varying vec3 vN; varying vec3 vW; uniform vec3 uSun;
+    void main(){ vec3 V = normalize(cameraPosition - vW); vec3 n = normalize(vN);
+      float rim = pow(1.0 - max(dot(V,n),0.0), 3.0); float lit = smoothstep(-0.2,0.4,dot(n,uSun));
+      gl_FragColor = vec4(vec3(0.45,0.70,1.0)*rim*lit*0.9, rim*lit); }`,
+  transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.012, 128, 96), hazeMat));
+
+// Moon: cratered grey body.
+const moonMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN } },
+  vertexShader: `varying vec3 vN; varying vec3 vObj; void main(){ vObj=position; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.0);} `,
+  fragmentShader: NOISE + `varying vec3 vN; varying vec3 vObj; uniform vec3 uSun;
+    void main(){ vec3 p=normalize(vObj); float m = fbm(p*4.0); float cr = smoothstep(0.62,0.66,fbm(p*11.0+3.0));
+      vec3 col = mix(vec3(0.42,0.41,0.40), vec3(0.62,0.60,0.57), m) - cr*0.12;
+      float d = smoothstep(-0.02,0.25,dot(normalize(vN),uSun)); gl_FragColor=vec4(col*(0.02+d), 1.0);} `
+});
+const moon = new THREE.Mesh(new THREE.SphereGeometry(0.17, 64, 48), moonMat);
+scene.add(moon);
+
+// Starfield: seeded, three magnitudes, slight colour temperature spread.
+{
+  const rnd = mulberry32(20261214);
+  const N = 5200, pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = 900;
+    const s = Math.sqrt(1 - u * u);
+    pos.set([r * s * Math.cos(th), r * u, r * s * Math.sin(th)], i * 3);
+    const m = Math.pow(rnd(), 5) * 0.9 + 0.08, warm = rnd();
+    col.set([m * (0.85 + 0.15 * warm), m * 0.92, m * (1.05 - 0.2 * warm)], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ size: PORTRAIT ? 2.0 : 1.8, sizeAttenuation: false, vertexColors: true, depthWrite: false })));
+}
+
+// ---------- camera choreography ----------
+// Shots are directed, not ephemeris. Shot 1 is built from the sun direction so the sun
+// clears the limb at a predictable moment: "miss" is how far the sun ray passes outside the planet.
+const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+const UP0 = V3(0.35, 1, 0);
+const U = UP0.clone().addScaledVector(SUN, -UP0.dot(SUN)).normalize(); // perpendicular to SUN
+const Rr = new THREE.Vector3().crossVectors(SUN, U).normalize();
+const SHOTS = [
+  // Sunrise: camera on the night side. miss 0.975 -> 1.06 R, sun breaks the limb at ~2.4 s.
+  { a: 0, b: 6, name: "sunrise", kind: "sunrise",
+    wide: { d0: 2.55, d1: 2.30, m0: 0.975, m1: 1.06, side: 0.10, tilt: 0.20, ox: 0.0, oy: 0.0 },
+    tall: { d0: 2.70, d1: 2.45, m0: 0.975, m1: 1.06, side: 0.04, tilt: 0.30, ox: 0.0, oy: 0.0 } },
+  { a: 6, b: 11, name: "dayside",
+    wide: { e0: V3(-3.5, 0.90, -3.0), e1: V3(-4.1, 0.70, -1.8), l0: V3(0, 0, 0), l1: V3(0, 0, 0), ox: -0.10, oy: 0.0 },
+    tall: { e0: V3(-3.3, 1.00, -3.1), e1: V3(-4.1, 0.80, -1.8), l0: V3(0, 0, 0), l1: V3(0, 0, 0), ox: 0.0, oy: -0.04 } },
+  { a: 11, b: 16, name: "pullback",
+    wide: { e0: V3(-2.0, 0.7, -3.6), e1: V3(-3.0, 1.2, -6.4), l0: V3(0, 0, 0), l1: V3(0, 0, 0), ox: 0.24, oy: 0.03 },
+    tall: { e0: V3(-2.4, 1.2, -4.6), e1: V3(-3.6, 1.9, -8.4), l0: V3(0, 0, 0), l1: V3(0, 0, 0), ox: 0.0, oy: 0.13 } },
+];
+function shotAt(t) { for (const s of SHOTS) if (t < s.b) return s; return SHOTS[SHOTS.length - 1]; }
+
+// Moon keyframes (world space), compressed and directed. Disclosed on screen.
+const MOON = { s2a: V3(-1.15, 0.62, -1.55), s2b: V3(-1.55, 0.30, 0.05), s3a: V3(-1.35, 0.62, 0.60), s3b: V3(-1.45, 0.66, 0.78) };
+
+function poseCamera(t) {
+  const s = shotAt(t), r = PORTRAIT ? s.tall : s.wide;
+  const k = easeInOutSine((t - s.a) / (s.b - s.a));
+  if (s.kind === "sunrise") {
+    const d = lerp(r.d0, r.d1, k), m = lerp(r.m0, r.m1, smooth((t - s.a) / (s.b - s.a)));
+    camera.position.copy(SUN).multiplyScalar(-d).addScaledVector(U, m);
+    const dir = SUN.clone().addScaledVector(U, -r.tilt).addScaledVector(Rr, r.side).normalize();
+    camera.up.copy(U);
+    camera.lookAt(camera.position.clone().add(dir));
+  } else {
+    camera.up.set(0, 1, 0);
+    camera.position.lerpVectors(r.e0, r.e1, k);
+    camera.lookAt(new THREE.Vector3().lerpVectors(r.l0, r.l1, k));
+  }
+  // Framing offset: shift the frustum window so the subject sits off-centre without changing perspective.
+  if (r.ox || r.oy) camera.setViewOffset(W, H, r.ox * W, r.oy * H, W, H); else camera.clearViewOffset();
+  camera.updateMatrixWorld();
+  planetMat.uniforms.uRot.value = 0.6 + t * 0.018; // slow axial rotation (compressed)
+  if (s.name === "dayside") moon.position.lerpVectors(MOON.s2a, MOON.s2b, (t - s.a) / (s.b - s.a));
+  else moon.position.lerpVectors(MOON.s3a, MOON.s3b, clamp((t - 11) / 5));
+  moon.visible = s.name !== "sunrise";
+  return s;
+}
+
+// ---------- 2D overlays ----------
+const grain = [];
+{
+  const rnd = mulberry32(77);
+  for (let k = 0; k < 4; k++) {
+    const c = document.createElement("canvas"); c.width = c.height = 256;
+    const g = c.getContext("2d"), im = g.createImageData(256, 256);
+    for (let i = 0; i < im.data.length; i += 4) { const v = 128 + (rnd() - 0.5) * 120; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255; }
+    g.putImageData(im, 0, 0); grain.push(c);
+  }
+}
+let textBoxes = [];
+function text(str, x, y, { size = 40, weight = 500, color = PAL.type, align = "left", track = 0, alpha = 1, font = '"Avenir Next", "Helvetica Neue", Arial, sans-serif' } = {}) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.textBaseline = "alphabetic";
+  ctx.font = `${weight} ${size}px ${font}`;
+  if ("letterSpacing" in ctx) ctx.letterSpacing = `${track}px`;
+  ctx.shadowColor = "rgba(0,0,0,0.65)"; ctx.shadowBlur = size * 0.25;
+  const w = ctx.measureText(str).width;
+  const x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+  ctx.fillText(str, x0, y);
+  ctx.restore();
+  textBoxes.push({ text: str, x: x0, y: y - size * 0.8, w, h: size });
+}
+
+function sunFlare(t) {
+  // Project the sun direction; fade the flare by how far the ray clears the limb.
+  const far = camera.position.clone().addScaledVector(SUN, 500);
+  const p = far.clone().project(camera);
+  if (p.z > 1 || Math.abs(p.x) > 1.6 || Math.abs(p.y) > 1.6) return;
+  const c = camera.position, along = c.dot(SUN);
+  const miss = Math.sqrt(Math.max(0, c.lengthSq() - along * along)) - 1.0; // >0 when ray clears planet
+  const vis = along < 0 ? smooth((miss + 0.004) / 0.035) : 1;
+  if (vis <= 0) return;
+  const x = (p.x * 0.5 + 0.5) * W, y = (-p.y * 0.5 + 0.5) * H, R = Math.min(W, H);
+  ctx.save(); ctx.globalCompositeOperation = "lighter";
+  let g = ctx.createRadialGradient(x, y, 0, x, y, R * 0.55);
+  g.addColorStop(0, `rgba(255,244,225,${0.95 * vis})`); g.addColorStop(0.04, `rgba(255,214,160,${0.55 * vis})`);
+  g.addColorStop(0.25, `rgba(255,150,80,${0.10 * vis})`); g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // anamorphic streak
+  g = ctx.createLinearGradient(x - R, y, x + R, y);
+  g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(0.5, `rgba(150,200,255,${0.35 * vis})`); g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g; ctx.fillRect(x - R, y - 2.5, 2 * R, 5);
+  // two ghosts along the line through frame centre
+  for (const [k, r, a] of [[-0.45, 0.05, 0.10], [-0.9, 0.11, 0.06]]) {
+    const gx = W / 2 + (x - W / 2) * k, gy = H / 2 + (y - H / 2) * k;
+    const gg = ctx.createRadialGradient(gx, gy, 0, gx, gy, R * r);
+    gg.addColorStop(0, `rgba(120,190,255,${a * vis})`); gg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(gx, gy, R * r, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function overlays(t, shot) {
+  textBoxes = [];
+  const fade = (a, b, f = 0.6) => smooth((t - a) / f) * (1 - smooth((t - b + f) / f));
+  // Vignette
+  const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.hypot(W, H) * 0.6);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.55)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+  const S = SAFE, big = PORTRAIT ? 1.0 : 1.0;
+  // Chapter slate, shot 1
+  text("CHAPTER ONE", S.x0, S.y0 + 46, { size: 26 * big, weight: 600, color: PAL.dim, track: 8, alpha: fade(0.8, 5.4) });
+  text("The terminator", S.x0, S.y0 + 104, { size: 54 * big, weight: 400, track: 1, alpha: fade(1.1, 5.4) });
+  // Lower-third label, shot 2
+  const lx = S.x0, ly = CCB - (PORTRAIT ? 130 : 46);
+  ctx.save(); ctx.globalAlpha = fade(6.8, 10.6); ctx.fillStyle = PAL.rim; ctx.fillRect(lx, ly - 64, 4, 74); ctx.restore();
+  text("Day side, local noon", lx + 22, ly - 24, { size: 40, weight: 500, alpha: fade(6.8, 10.6) });
+  text("Moon shown 4x closer than its modelled orbit", lx + 22, ly + 10, { size: 26, weight: 400, color: PAL.dim, alpha: fade(7.1, 10.6) });
+  // Title, shot 3
+  const tx = PORTRAIT ? W / 2 : S.x1, al = PORTRAIT ? "center" : "right";
+  const ty = PORTRAIT ? CCB - 260 : H * 0.56;
+  text("THE PALE HORIZON", tx, ty, { size: PORTRAIT ? 78 : 76, weight: 300, track: PORTRAIT ? 10 : 12, align: al, alpha: fade(12.0, 16.4, 0.9) });
+  text("an illustrated journey", tx, ty + (PORTRAIT ? 64 : 70), { size: PORTRAIT ? 34 : 34, weight: 400, color: PAL.dim, track: 4, align: al, alpha: fade(12.6, 16.4, 0.9) });
+  // Honesty tag (always on during capture; tiny, bottom corner)
+  text("ILLUSTRATIVE RENDER  -  SIZES AND DISTANCES COMPRESSED", PORTRAIT ? W / 2 : S.x0, CCB - 20, { size: 20, weight: 600, color: "#7D8796", track: 3, align: PORTRAIT ? "center" : "left", alpha: 0.85 * fade(11.4, 16.4) + 0.0 });
+
+  // Cut dips: 0.25 s to black each side of a cut, fade in at start
+  let dip = 1 - smooth(t / 0.8);
+  for (const c of [6, 11]) dip = Math.max(dip, 1 - smooth(Math.abs(t - c) / 0.25));
+  if (dip > 0) { ctx.fillStyle = `rgba(0,0,0,${dip})`; ctx.fillRect(0, 0, W, H); }
+  // Grain
+  const f = Math.floor(t * FPS);
+  ctx.save(); ctx.globalAlpha = 0.045; ctx.globalCompositeOperation = "overlay";
+  ctx.fillStyle = ctx.createPattern(grain[f % 4], "repeat"); ctx.fillRect(0, 0, W, H); ctx.restore();
+}
+
+function renderAt(t) {
+  t = clamp(t, 0, DURATION - 1e-4);
+  const shot = poseCamera(t);
+  renderer.render(scene, camera);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.drawImage(glCanvas, 0, 0);
+  sunFlare(t);
+  overlays(t, shot);
+}
+
+window.__scene = {
+  duration: DURATION, fps: FPS, width: W, height: H, renderAt,
+  ready: Promise.resolve(),
+  events: [
+    { t: 0.0, sfx: "drone_bed_in", gain_db: -20 },
+    { t: 4.4, sfx: "sunrise_shimmer", gain_db: -14 },
+    { t: 6.0, sfx: "soft_whoosh", gain_db: -18 },
+    { t: 9.0, sfx: "moon_pass_rumble", gain_db: -16 },
+    { t: 11.0, sfx: "soft_whoosh", gain_db: -18 },
+    { t: 12.0, sfx: "title_swell", gain_db: -12 },
+  ],
+  texts: (t) => { renderAt(t); return textBoxes.slice(); },
+};
+
+if (!Q.has("capture")) {
+  const t0 = performance.now();
+  const loop = () => { renderAt(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+} else { renderAt(0); }
+</script>
+</body>
+</html>

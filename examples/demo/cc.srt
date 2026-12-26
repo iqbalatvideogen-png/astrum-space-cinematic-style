@@ -1,0 +1,57 @@
+1
+00:00:00,300 --> 00:00:02,400
+People call it the dark side of the Moon.
+
+2
+00:00:02,400 --> 00:00:05,300
+But it isn't dark.
+It's the far side.
+
+3
+00:00:05,700 --> 00:00:08,600
+From Earth, we always see
+the same face of the Moon.
+
+4
+00:00:08,600 --> 00:00:11,300
+Its dark plains, the maria,
+never turn away from us.
+
+5
+00:00:11,700 --> 00:00:14,600
+That's because the Moon spins
+exactly once per orbit.
+
+6
+00:00:14,600 --> 00:00:17,600
+Both take about 27.3 days.
+This is called tidal locking.
+
+7
+00:00:17,600 --> 00:00:21,300
+Over time, Earth's gravity slowed
+the Moon's spin until the two matched.
+
+8
+00:00:21,700 --> 00:00:24,400
+At new moon, the near side
+faces away from the Sun.
+
+9
+00:00:24,400 --> 00:00:27,200
+And the side we never see
+is in full sunlight.
+
+10
+00:00:27,400 --> 00:00:30,300
+Every part of the Moon gets
+about two weeks of day,
+
+11
+00:00:30,300 --> 00:00:32,800
+then about two weeks of night.
+
+12
+00:00:33,000 --> 00:00:35,700
+Illustrative render: the orbit is drawn
+6x smaller and time is sped up.
